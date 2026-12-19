@@ -1,4 +1,4 @@
-name: SVC Studio V0.3
+name: SVC Studio V0.3.1
 on: [push, workflow_dispatch]
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
           JAR="$SDK/platforms/android-35/android.jar"
           mkdir -p src classes dex
           cat > AndroidManifest.xml <<'XML'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.season.svcprobe.v3" android:versionCode="3" android:versionName="0.3">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.season.svcprobe.v31" android:versionCode="4" android:versionName="0.3.1">
             <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
             <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -30,19 +30,29 @@ jobs:
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-            <application android:label="SVC Studio V0.3" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
-              <activity android:name=".MainActivity" android:exported="true">
+            <application android:label="SVC Studio V0.3.1" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
                   <category android:name="android.intent.category.LAUNCHER"/>
                 </intent-filter>
+                <intent-filter>
+                  <action android:name="android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL"/>
+                  <category android:name="android.intent.category.DEFAULT"/>
+                </intent-filter>
               </activity>
+              <receiver android:name=".MainActivity$SessionReceiver" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.media.action.OPEN_AUDIO_EFFECT_CONTROL_SESSION"/>
+                  <action android:name="android.media.action.CLOSE_AUDIO_EFFECT_CONTROL_SESSION"/>
+                </intent-filter>
+              </receiver>
               <service android:name=".MainActivity$Engine" android:exported="false" android:foregroundServiceType="location"/>
             </application>
           </manifest>
           XML
           cat > src/MainActivity.java <<'JAVA'
-          package com.season.svcprobe.v3;
+          package com.season.svcprobe.v31;
           import android.Manifest;
           import android.app.*;
           import android.content.*;
@@ -55,17 +65,17 @@ jobs:
           import java.util.Locale;
           
           public class MainActivity extends Activity {
-            LinearLayout ui; EditText id; TextView state; Engine e; boolean bound;
+            LinearLayout ui; EditText id; TextView state, capture; Engine e; boolean bound; int panelId=-1,lastAutoId=-1; boolean panelTrusted=false;
             Handler h=new Handler(Looper.getMainLooper());
             SharedPreferences prefs;
             final ServiceConnection conn=new ServiceConnection(){
-              public void onServiceConnected(ComponentName n,IBinder b){e=((Engine.Local)b).engine(); if(id.getText().length()==0 && e.session>0)id.setText(""+e.session);}
+              public void onServiceConnected(ComponentName n,IBinder b){e=((Engine.Local)b).engine(); acceptPanel(); updateId();}
               public void onServiceDisconnected(ComponentName n){e=null;}
             };
             final Runnable refresh=new Runnable(){public void run(){
               if(e!=null){
                 state.setText(e.status+"\n"+e.details());
-                if(id.getText().length()==0 && e.session>0)id.setText(""+e.session);
+                updateId();
               }
               h.postDelayed(this,500);
             }};
@@ -81,9 +91,10 @@ jobs:
                   sc.setPadding(x.left,x.top,x.right,x.bottom);return insets;
                 });sc.requestApplyInsets();
               }
-              TextView title=text("SVC Studio  V0.3");title.setTextSize(26);
+              TextView title=text("SVC Studio  V0.3.1");title.setTextSize(26);
               text("先停用 PE 與舊版。停車設定並保持低音量；行駛時請由乘客操作。");
               state=text("等待服務");
+              capture=text("音訊來源：等待播放器廣播，或由 YT Music 的等化器選單開啟此 App。");
               id=new EditText(this);id.setInputType(2);id.setHint("YT Music 音訊階段 ID（可手動輸入）");ui.addView(id);
               btn("連接目前音訊",v->{if(e!=null){int n=readId();if(n>0)e.attach(n);else e.status="等待 YT Music 廣播或輸入 ID";}});
               text("補償設定（即時保存）");
@@ -102,6 +113,46 @@ jobs:
               btn("啟動 GPS（鎖屏可繼續）",v->startGps());
               btn("停止／釋放音效",v->{if(e!=null)e.stopAll();else stopService(new Intent(this,Engine.class));});
               text("實際增益讀回不是聲學測量。結束或系統終止音效時，音量可能恢復原始音量；請保持主機音量適中。");
+              receivePanel(getIntent());
+            }
+            static final String YTM="com.google.android.apps.youtube.music";
+            void receivePanel(Intent i){
+              if(i==null || !AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL.equals(i.getAction()))return;
+              String pkg=i.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME);
+              String caller=getCallingPackage();
+              int n=i.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION,-1);
+              capture.setText("音效面板入口｜來源："+(pkg==null?String.valueOf(caller):pkg)+"｜ID："+(n>0?n:"未提供"));
+              if(n<=0){panelId=-1;panelTrusted=false;return;}
+              panelTrusted=YTM.equals(caller)||YTM.equals(pkg);
+              panelId=n;id.setText(""+n);lastAutoId=n;
+              if(!panelTrusted)capture.append("（來源尚未確認，請手動連接）");
+              acceptPanel();
+            }
+            void acceptPanel(){
+              if(e==null||panelId<=0)return;
+              if(panelTrusted)e.offer(panelId,"音效面板",false);
+              panelId=-1;
+            }
+            void updateId(){
+              if(e==null)return;
+              String shown=id.getText().toString();
+              if(e.session>0 && (shown.isEmpty()||shown.equals(""+lastAutoId)||e.gps)){
+                if(!shown.equals(""+e.session))id.setText(""+e.session);
+                lastAutoId=e.session;
+              }
+            }
+            @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);receivePanel(i);}
+            public static class SessionReceiver extends BroadcastReceiver {
+              @Override public void onReceive(Context c,Intent i){
+                if(!YTM.equals(i.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)))return;
+                int n=i.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION,-1);if(n<=0)return;
+                if(Engine.live!=null){Engine.live.sessionEvent(i,"註冊接收器");return;}
+                SharedPreferences pending=c.getSharedPreferences("pending_session",0);
+                if(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION.equals(i.getAction()))
+                  pending.edit().putInt("id",n).putLong("when",System.currentTimeMillis()).apply();
+                else if(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION.equals(i.getAction())&&pending.getInt("id",-1)==n)
+                  pending.edit().clear().apply();
+              }
             }
             TextView text(String s){TextView t=new TextView(this);t.setText(s);t.setTextSize(16);t.setPadding(0,8,0,8);ui.addView(t);return t;}
             void btn(String s,View.OnClickListener fn){Button b=new Button(this);b.setAllCaps(false);b.setText(s);b.setOnClickListener(fn);ui.addView(b);}
@@ -137,6 +188,7 @@ jobs:
             @Override public void onStop(){h.removeCallbacks(refresh);if(e!=null&&e.mode==1)e.endSimulation();if(bound){unbindService(conn);bound=false;}e=null;super.onStop();}
           
             public static class Engine extends Service implements LocationListener {
+              static Engine live;
               final Handler h=new Handler(Looper.getMainLooper());
               DynamicsProcessing effect; LocationManager lm; SharedPreferences p;
               int session=-1, mode=0, level=0; boolean gps=false; float speed=0,applied=-12;
@@ -154,15 +206,22 @@ jobs:
               float base(){return Math.max(-30,ceiling()-(float)(20*Math.log10(ratio(maxSpeed()))));}
               float target(float v){return Math.min(ceiling(),base()+(float)(20*Math.log10(ratio(v))));}
               String details(){return String.format(Locale.US,"%s %.1f km/h | 相對目標 %.0f%%\n低速 %.2f dB / 上限 %.1f dB\n設定 %.2f dB；讀回 %s",mode==2?"GPS":mode==1?"模擬":"待機",speed,100*ratio(mode==2&&(fix==0||SystemClock.elapsedRealtime()-fix>4000)?0:speed),base(),ceiling(),applied,readback);}
-              final BroadcastReceiver rx=new BroadcastReceiver(){public void onReceive(Context c,Intent i){
-                if(!"com.google.android.apps.youtube.music".equals(i.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)))return;
-                int n=i.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION,-1);
+              void offer(int n,String source,boolean auto){
                 if(n<=0)return;
-                if(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION.equals(i.getAction())){
-                  if(gps){if(effect==null||session!=n)attach(n);}else if(effect==null){session=n;status="偵測到 YT Music："+n+"，請手動連接";}
-                }else if(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION.equals(i.getAction())&&n==session){
+                if(effect!=null&&session==n)return;
+                if(gps&&auto){attach(n);return;}
+                if(effect==null){session=n;status=source+" 已取得 YT Music ID："+n+"；可啟動 GPS";}
+              }
+              void sessionEvent(Intent i,String source){
+                if(!YTM.equals(i.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)))return;
+                int n=i.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION,-1);if(n<=0)return;
+                if(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION.equals(i.getAction()))offer(n,source,true);
+                else if(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION.equals(i.getAction())&&n==session){
                   release();session=-1;status="播放階段已結束，等待下一段";
                 }
+              }
+              final BroadcastReceiver rx=new BroadcastReceiver(){public void onReceive(Context c,Intent i){
+                sessionEvent(i,"即時廣播");
               }};
               final Runnable tick=new Runnable(){public void run(){
                 if(effect!=null&&mode!=0){
@@ -177,7 +236,11 @@ jobs:
                 h.postDelayed(this,200);
               }};
               @Override public void onCreate(){
-                super.onCreate();p=getSharedPreferences("curve",0);lm=(LocationManager)getSystemService(LOCATION_SERVICE);
+                super.onCreate();live=this;p=getSharedPreferences("curve",0);lm=(LocationManager)getSystemService(LOCATION_SERVICE);
+                SharedPreferences pending=getSharedPreferences("pending_session",0);
+                long age=System.currentTimeMillis()-pending.getLong("when",0);
+                if(age>=0&&age<30000&&pending.getInt("id",-1)>0)offer(pending.getInt("id",-1),"近期廣播",false);
+                pending.edit().clear().apply();
                 IntentFilter f=new IntentFilter(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION);
                 f.addAction(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION);
                 if(Build.VERSION.SDK_INT>=33)registerReceiver(rx,f,Context.RECEIVER_EXPORTED);else registerReceiver(rx,f);
@@ -239,7 +302,7 @@ jobs:
               @Override public void onProviderDisabled(String n){fix=0;}
               @Override public void onProviderEnabled(String n){}
               @Override public void onStatusChanged(String n,int s,Bundle b){}
-              @Override public void onDestroy(){h.removeCallbacks(tick);unregisterReceiver(rx);stopLocation();release();super.onDestroy();}
+              @Override public void onDestroy(){h.removeCallbacks(tick);unregisterReceiver(rx);stopLocation();release();live=null;super.onDestroy();}
             }
           }
           JAVA
@@ -249,9 +312,9 @@ jobs:
           (cd dex && zip -q ../unsigned.apk classes.dex)
           "$BT/zipalign" -f 4 unsigned.apk aligned.apk
           keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 365 -dname "CN=SVC Test"
-          "$BT/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out SVC-Studio-V0.3.apk aligned.apk
-          "$BT/apksigner" verify SVC-Studio-V0.3.apk
+          "$BT/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out SVC-Studio-V0.3.1.apk aligned.apk
+          "$BT/apksigner" verify SVC-Studio-V0.3.1.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: SVC-Studio-V0.3
-          path: SVC-Studio-V0.3.apk
+          name: SVC-Studio-V0.3.1
+          path: SVC-Studio-V0.3.1.apk
