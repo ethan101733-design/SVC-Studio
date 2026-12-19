@@ -1,0 +1,127 @@
+name: SVC Studio V0.1
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build test APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$ANDROID_HOME"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          BT="$SDK/build-tools/35.0.0"
+          JAR="$SDK/platforms/android-35/android.jar"
+          mkdir -p src classes dex
+          cat > AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.season.svcprobe">
+            <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <application android:label="SVC Studio Test" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          XML
+          cat > src/MainActivity.java <<'JAVA'
+          package com.season.svcprobe;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.content.*;
+          import android.media.audiofx.DynamicsProcessing;
+          import android.media.audiofx.AudioEffect;
+          import android.widget.*;
+          import android.view.View;
+          public class MainActivity extends Activity {
+            EditText session; TextView status;
+            DynamicsProcessing effect;
+            BroadcastReceiver receiver = new BroadcastReceiver() {
+              public void onReceive(Context c, Intent i) {
+                String pkg = i.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME);
+                if ("com.google.android.apps.youtube.music".equals(pkg)) {
+                  int id = i.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1);
+                  if (id > 0 && effect == null) {
+                    session.setText(String.valueOf(id));
+                    status.setText("偵測到 YT Music 音訊階段：" + id + "。請手動開始測試。");
+                  }
+                }
+              }
+            };
+            public void onCreate(Bundle b) {
+              super.onCreate(b);
+              LinearLayout l = new LinearLayout(this);
+              l.setOrientation(1); l.setPadding(32,72,32,32);
+              ScrollView sc = new ScrollView(this); sc.addView(l); setContentView(sc);
+              TextView t = new TextView(this); t.setText("SVC Studio / V0.1"); t.setTextSize(25); l.addView(t);
+              TextView help = new TextView(this);
+              help.setText("停車、低音量測試。先停用 PE 音效。輸入目前有效的 YT Music session ID（或等待系統廣播）。本版僅衰減音量，尚無 GPS。");
+              l.addView(help);
+              session = new EditText(this); session.setHint("音訊階段 ID"); session.setInputType(2); l.addView(session);
+              status = new TextView(this); status.setText("尚未連接"); l.addView(status);
+              button(l,"開始測試：-6 dB", v -> attach());
+              button(l,"-12 dB", v -> gain(-12));
+              button(l,"-6 dB", v -> gain(-6));
+              button(l,"0 dB（原始增益）", v -> gain(0));
+              button(l,"停止並釋放音效", v -> { release(); status.setText("已釋放"); });
+              IntentFilter f = new IntentFilter(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION);
+              if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(receiver,f,Context.RECEIVER_EXPORTED);
+              else registerReceiver(receiver,f);
+            }
+            void button(LinearLayout l,String label,View.OnClickListener action) {
+              Button b = new Button(this); b.setText(label); b.setOnClickListener(action); l.addView(b);
+            }
+            void attach() {
+              release();
+              try {
+                int id = Integer.parseInt(session.getText().toString());
+                if (id <= 0) throw new IllegalArgumentException("ID 必須大於零");
+                DynamicsProcessing.Config cfg = new DynamicsProcessing.Config.Builder(0,2,false,0,false,0,false,0,false)
+                    .setInputGainAllChannelsTo(-6f).build();
+                effect = new DynamicsProcessing(0,id,cfg);
+                if (!effect.hasControl()) throw new IllegalStateException("未取得音效控制權");
+                effect.setInputGainAllChannelsTo(-6f);
+                int result = effect.setEnabled(true);
+                if (result != AudioEffect.SUCCESS) throw new IllegalStateException("enable status="+result);
+                status.setText("API 已啟用 -6 dB；請確認實際聽感。");
+              } catch(Exception ex) { release(); status.setText("連接失敗："+ex); }
+            }
+            void gain(float db) {
+              if (effect == null) { status.setText("請先開始測試"); return; }
+              try {
+                if (!effect.hasControl()) throw new IllegalStateException("控制權已失去");
+                effect.setInputGainAllChannelsTo(db);
+                status.setText("API 設定 "+db+" dB；請確認實際聽感。");
+              } catch(Exception ex) { status.setText("調整失敗："+ex); }
+            }
+            void release() {
+              if (effect != null) {
+                try { effect.release(); } finally { effect=null; }
+              }
+            }
+            @Override protected void onDestroy() {
+              unregisterReceiver(receiver); release(); super.onDestroy();
+            }
+          }
+          JAVA
+          javac -encoding UTF-8 -source 8 -target 8 -classpath "$JAR" -d classes src/MainActivity.java
+          "$BT/d8" --lib "$JAR" --min-api 28 --output dex $(find classes -name '*.class')
+          "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml -o unsigned.apk
+          (cd dex && zip -q ../unsigned.apk classes.dex)
+          "$BT/zipalign" -f 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 365 -dname "CN=SVC Test"
+          "$BT/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out SVC-Studio-V0.1.apk aligned.apk
+          "$BT/apksigner" verify SVC-Studio-V0.1.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SVC-Studio-V0.1
+          path: SVC-Studio-V0.1.apk
