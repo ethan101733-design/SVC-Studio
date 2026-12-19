@@ -1,4 +1,4 @@
-name: SVC Studio V0.4.0
+name: SVC Studio V0.5.0
 on: [push, workflow_dispatch]
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
           JAR="$SDK/platforms/android-35/android.jar"
           mkdir -p src classes dex
           cat > AndroidManifest.xml <<'XML'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.season.svcprobe.v40" android:versionCode="5" android:versionName="0.4.0">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.season.svcprobe.v50" android:versionCode="6" android:versionName="0.5.0">
             <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
             <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -30,7 +30,9 @@ jobs:
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-            <application android:label="SVC Studio V0.4.0" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+            <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
+            <queries><provider android:authorities="androidx.car.app.connection"/></queries>
+            <application android:label="SVC Studio V0.5.0" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -52,12 +54,14 @@ jobs:
           </manifest>
           XML
           cat > src/MainActivity.java <<'JAVA'
-          package com.season.svcprobe.v40;
+          package com.season.svcprobe.v50;
           import android.Manifest;
           import android.app.*;
           import android.content.*;
           import android.content.pm.PackageManager;
           import android.os.*;
+          import android.database.Cursor;
+          import android.net.Uri;
           import android.location.*;
           import android.media.audiofx.*;
           import android.view.*;
@@ -91,7 +95,7 @@ jobs:
                   sc.setPadding(x.left,x.top,x.right,x.bottom);return insets;
                 });sc.requestApplyInsets();
               }
-              TextView title=text("SVC Studio  V0.4.0");title.setTextSize(26);
+              TextView title=text("SVC Studio  V0.5.0");title.setTextSize(26);
               text("先停用 PE 與舊版。停車設定並保持低音量；行駛時請由乘客操作。");
               state=text("等待服務");
               capture=text("音訊來源：等待播放器廣播，或由 YT Music 的等化器選單開啟此 App。");
@@ -104,8 +108,14 @@ jobs:
                 public void onProgressChanged(SeekBar b,int p,boolean user){if(user&&e!=null&&e.mode==1)e.speed=p;}
                 public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}
               });
+              Switch auto=new Switch(this);auto.setText("Android Auto 自動補償");auto.setChecked(getSharedPreferences("auto",0).getBoolean("enabled",true));ui.addView(auto);
+              auto.setOnCheckedChangeListener((v,on)->{getSharedPreferences("auto",0).edit().putBoolean("enabled",on).apply();if(!on&&e!=null&&e.automatic)e.stopAll();});
+              btn("Android Auto 啟動／偵測",v->{
+                new Thread(()->{int c=car(this);h.post(()->{if(c==2){if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},3);return;}try{startForegroundService(new Intent(this,Engine.class).setAction("AUTO").putExtra("session",readId()));}catch(Exception x){toast("啟動失敗");}}else toast("Android Auto 狀態："+c);});}).start();
+              });
+              btn("背景位置權限設定",v->startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName()))));
               btn("啟動 GPS（鎖屏可繼續）",v->startGps());
-              btn("停止／釋放音效",v->{if(e!=null)e.stopAll();else stopService(new Intent(this,Engine.class));});
+              btn("停止／釋放音效",v->{getSharedPreferences("auto",0).edit().putBoolean("enabled",false).apply();auto.setChecked(false);if(e!=null)e.stopAll();else stopService(new Intent(this,Engine.class));});
               text("實際增益讀回不是聲學測量。結束或系統終止音效時，音量可能恢復原始音量；請保持主機音量適中。");
               home=ui;
               settings=new LinearLayout(this);settings.setOrientation(1);settings.setPadding(24,24,24,24);
@@ -130,6 +140,17 @@ jobs:
             void showHome(){switchPage(home);}
             void switchPage(LinearLayout page){ScrollView sc=(ScrollView)home.getParent();if(sc==null)sc=(ScrollView)settings.getParent();if(sc==null)return;sc.removeAllViews();sc.addView(page);sc.scrollTo(0,0);}
             void updatePreview(){if(preview==null)return;int a=prefs.getInt("start",40),b=prefs.getInt("maxSpeed",140);int low=prefs.getInt("initial",10),high=prefs.getInt("maximum",110);preview.setText("有效範圍："+a+"–"+Math.max(a+1,b)+" km/h\n補償：+"+Math.min(low,high)+"% 至 +"+high+"%\n最高時速低於起始時速時，自動修正為起始時速 +1。");}
+            static int car(Context c){
+              try(Cursor q=c.getContentResolver().query(Uri.parse("content://androidx.car.app.connection"),new String[]{"CarConnectionState"},null,null,null)){
+                return q!=null&&q.moveToFirst()?q.getInt(q.getColumnIndexOrThrow("CarConnectionState")):-1;
+              }catch(Exception x){return -1;}
+            }
+            static void autoStart(Context c,int n){
+              if(!c.getSharedPreferences("auto",0).getBoolean("enabled",true)||car(c)!=2)return;
+              if(c.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED)return;
+              try{c.startForegroundService(new Intent(c,Engine.class).setAction("AUTO").putExtra("session",n));}
+              catch(Exception x){c.getSharedPreferences("auto",0).edit().putString("error","背景啟動受限："+x.getClass().getSimpleName()).apply();}
+            }
             static final String YTM="com.google.android.apps.youtube.music";
             void receivePanel(Intent i){
               if(i==null || !AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL.equals(i.getAction()))return;
@@ -161,10 +182,11 @@ jobs:
               @Override public void onReceive(Context c,Intent i){
                 if(!YTM.equals(i.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME)))return;
                 int n=i.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION,-1);if(n<=0)return;
-                if(Engine.live!=null){Engine.live.sessionEvent(i,"註冊接收器");return;}
+                if(Engine.live!=null){Engine.live.sessionEvent(i,"註冊接收器");if(Engine.live.gps||Engine.live.mode==1)return;}
                 SharedPreferences pending=c.getSharedPreferences("pending_session",0);
                 if(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION.equals(i.getAction()))
-                  pending.edit().putInt("id",n).putLong("when",System.currentTimeMillis()).apply();
+                  {pending.edit().putInt("id",n).putLong("when",System.currentTimeMillis()).apply();
+                  PendingResult result=goAsync();new Thread(()->{try{autoStart(c,n);}finally{result.finish();}}).start();}
                 else if(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION.equals(i.getAction())&&pending.getInt("id",-1)==n)
                   pending.edit().clear().apply();
               }
@@ -197,7 +219,7 @@ jobs:
               catch(Exception ex){toast("啟動失敗："+ex.getMessage());}
             }
             @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){
-              super.onRequestPermissionsResult(r,p,g);
+              super.onRequestPermissionsResult(r,p,g);if(r==3){toast("請再次點選 Android Auto 啟動");return;}
               if(g.length>0 && g[0]==PackageManager.PERMISSION_GRANTED)startGps();else toast("未授權，GPS 不啟動");
             }
             @Override public void onStart(){super.onStart();bound=bindService(new Intent(this,Engine.class),conn,BIND_AUTO_CREATE);h.post(refresh);}
@@ -208,6 +230,8 @@ jobs:
               final Handler h=new Handler(Looper.getMainLooper());
               DynamicsProcessing effect; LocationManager lm; SharedPreferences p;
               int session=-1, mode=0, level=0; boolean gps=false; float speed=0,applied=-12;
+              boolean automatic=false,activeGps=false,checking=false;
+              long started=0,lastCheck=0,disconnected=0,lastRetry=0;
               long fix=0; String status="尚未連接音訊",readback="—";
               class Local extends Binder{Engine engine(){return Engine.this;}}
               final Local binder=new Local();
@@ -226,7 +250,7 @@ jobs:
               }
               float base(){return Math.max(-30,ceiling()-(float)(20*Math.log10(ratio(maxSpeed()))));}
               float target(float v){return Math.min(ceiling(),base()+(float)(20*Math.log10(ratio(v))));}
-              String details(){return String.format(Locale.US,"%s %.1f km/h | 相對目標 %.0f%%\n低速 %.2f dB / 上限 %.1f dB\n設定 %.2f dB；讀回 %s",mode==2?"GPS":mode==1?"模擬":"待機",speed,100*ratio(mode==2&&(fix==0||SystemClock.elapsedRealtime()-fix>4000)?0:speed),base(),ceiling(),applied,readback);}
+              String details(){return String.format(Locale.US,"%s %.1f km/h | 相對目標 %.0f%%\n低速 %.2f dB / 上限 %.1f dB\n設定 %.2f dB；讀回 %s",mode==2?(automatic?"AUTO ":"")+ (activeGps?"主動 GPS":"被動 GPS"):mode==1?"模擬":"待機",speed,100*ratio(mode==2&&(fix==0||SystemClock.elapsedRealtime()-fix>4000)?0:speed),base(),ceiling(),applied,readback);}
               void offer(int n,String source,boolean auto){
                 if(n<=0)return;
                 if(effect!=null&&session==n)return;
@@ -245,6 +269,18 @@ jobs:
                 sessionEvent(i,"即時廣播");
               }};
               final Runnable tick=new Runnable(){public void run(){
+                long now=SystemClock.elapsedRealtime();
+                if(gps){
+                  if(!activeGps&&now-started>4000&&(fix==0||now-fix>4000)){
+                    try{lm.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000,0,Engine.this);activeGps=true;}catch(Exception x){status="主動 GPS 無法啟動";}
+                  }
+                  if(effect==null&&session>0&&now-lastRetry>5000){lastRetry=now;attach(session);}
+                  if(automatic&&now-lastCheck>3000&&!checking){
+                    lastCheck=now;checking=true;
+                    new Thread(()->{int c=car(Engine.this);h.post(()->{checking=false;if(!gps||!automatic)return;if(c==2)disconnected=0;else if(disconnected==0)disconnected=SystemClock.elapsedRealtime();});}).start();
+                  }
+                  if(automatic&&disconnected>0&&now-disconnected>=15000)stopAll();
+                }
                 if(effect!=null&&mode!=0){
                   boolean valid=mode==1||(fix>0&&SystemClock.elapsedRealtime()-fix<4000);
                   int requested=valid?steps(speed):0;
@@ -290,12 +326,12 @@ jobs:
               void release(){if(effect!=null){try{effect.release();}finally{effect=null;}}readback="—";}
               void simulate(){stopLocation();stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();mode=1;speed=0;status="停車模擬中";}
               void endSimulation(){mode=0;speed=0;apply(base());status="模擬已停止";}
-              void stopLocation(){if(gps&&lm!=null)lm.removeUpdates(this);gps=false;fix=0;mode=0;}
+              void stopLocation(){if(gps&&lm!=null)lm.removeUpdates(this);gps=false;activeGps=false;automatic=false;fix=0;mode=0;}
               void stopAll(){stopLocation();release();session=-1;status="已停止";stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}
               @Override public int onStartCommand(Intent i,int flags,int startId){
                 if(i==null){stopSelf();return START_NOT_STICKY;}
-                if("STOP".equals(i.getAction())){stopAll();return START_NOT_STICKY;}
-                if(!"GPS".equals(i.getAction())){stopAll();return START_NOT_STICKY;}
+                if("STOP".equals(i.getAction())){getSharedPreferences("auto",0).edit().putBoolean("enabled",false).apply();stopAll();return START_NOT_STICKY;}
+                if(!"GPS".equals(i.getAction())&&!"AUTO".equals(i.getAction())){stopAll();return START_NOT_STICKY;}
                 try{
                   NotificationManager nm=getSystemService(NotificationManager.class);
                   nm.createNotificationChannel(new NotificationChannel("svc","SVC 車速補償",NotificationManager.IMPORTANCE_LOW));
@@ -306,9 +342,10 @@ jobs:
                   if(Build.VERSION.SDK_INT>=29)startForeground(31,notice,android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);else startForeground(31,notice);
                   stopLocation();
                   if(!lm.isProviderEnabled(LocationManager.GPS_PROVIDER))throw new IllegalStateException("手機 GPS 未開啟");
-                  int n=i.getIntExtra("session",-1);if(n>0 && (effect==null||session!=n))attach(n);
+                  int n=i.getIntExtra("session",-1);if(n<=0)n=session;if(n>0 && (effect==null||session!=n))attach(n);
                   speed=0;fix=0;level=0;mode=2;gps=true;
-                  lm.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000,0,this);
+                  automatic="AUTO".equals(i.getAction());started=SystemClock.elapsedRealtime();disconnected=0;lastCheck=0;
+                  lm.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER,1000,0,this);
                   status=effect==null?"GPS 等待音訊階段":"GPS 自動補償運作中";
                 }catch(Exception x){stopAll();status="GPS 啟動失敗："+x;}
                 return START_NOT_STICKY;
@@ -333,9 +370,9 @@ jobs:
           (cd dex && zip -q ../unsigned.apk classes.dex)
           "$BT/zipalign" -f 4 unsigned.apk aligned.apk
           keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 365 -dname "CN=SVC Test"
-          "$BT/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out SVC-Studio-V0.4.0.apk aligned.apk
-          "$BT/apksigner" verify SVC-Studio-V0.4.0.apk
+          "$BT/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out SVC-Studio-V0.5.0.apk aligned.apk
+          "$BT/apksigner" verify SVC-Studio-V0.5.0.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: SVC-Studio-V0.4.0
-          path: SVC-Studio-V0.4.0.apk
+          name: SVC-Studio-V0.5.0
+          path: SVC-Studio-V0.5.0.apk
