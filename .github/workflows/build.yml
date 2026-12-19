@@ -1,4 +1,4 @@
-name: SVC Studio V0.1
+name: SVC Studio V0.2
 on: [push, workflow_dispatch]
 permissions:
   contents: read
@@ -22,10 +22,12 @@ jobs:
           JAR="$SDK/platforms/android-35/android.jar"
           mkdir -p src classes dex
           cat > AndroidManifest.xml <<'XML'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.season.svcprobe">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.season.svcprobe.v2" android:versionCode="2" android:versionName="0.2">
             <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
-            <application android:label="SVC Studio Test" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+            <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+            <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+            <application android:label="SVC Studio V0.2" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -36,82 +38,366 @@ jobs:
           </manifest>
           XML
           cat > src/MainActivity.java <<'JAVA'
-          package com.season.svcprobe;
+          package com.season.svcprobe.v2;
+          import android.Manifest;
           import android.app.Activity;
-          import android.os.Bundle;
           import android.content.*;
-          import android.media.audiofx.DynamicsProcessing;
-          import android.media.audiofx.AudioEffect;
-          import android.widget.*;
+          import android.content.pm.PackageManager;
+          import android.os.*;
+          import android.location.*;
+          import android.media.audiofx.*;
           import android.view.View;
-          public class MainActivity extends Activity {
-            EditText session; TextView status;
+          import android.view.WindowManager;
+          import android.widget.*;
+          import java.util.Locale;
+
+          public class MainActivity extends Activity implements LocationListener {
+            LinearLayout ui;
+            EditText session;
+            TextView status, speedText, output;
             DynamicsProcessing effect;
-            BroadcastReceiver receiver = new BroadcastReceiver() {
-              public void onReceive(Context c, Intent i) {
-                String pkg = i.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME);
-                if ("com.google.android.apps.youtube.music".equals(pkg)) {
-                  int id = i.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION, -1);
-                  if (id > 0 && effect == null) {
-                    session.setText(String.valueOf(id));
-                    status.setText("偵測到 YT Music 音訊階段：" + id + "。請手動開始測試。");
-                  }
+            LocationManager lm;
+            Handler handler = new Handler(Looper.getMainLooper());
+            int activeId=-1;
+            float speed=0, applied=-12, manual=-12, base=-12, ceiling=-4;
+            int start=20, end=100, mode=0;
+            long lastFix=0;
+            boolean listening=false, foreground=false;
+
+            BroadcastReceiver receiver=new BroadcastReceiver(){
+              public void onReceive(Context c, Intent i){
+                if(!"com.google.android.apps.youtube.music".equals(i.getStringExtra(AudioEffect.EXTRA_PACKAGE_NAME))) return;
+                int id=i.getIntExtra(AudioEffect.EXTRA_AUDIO_SESSION,-1);
+                if(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION.equals(i.getAction()) && id>0 && effect==null){
+                  session.setText(""+id);
+                  status.setText("收到 YT Music 音訊階段 "+id+"，請手動連接");
+                } else if(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION.equals(i.getAction()) && id==activeId && id>0){
+                  detach();
+                  status.setText("音訊階段已結束，請重新連接");
                 }
               }
             };
-            public void onCreate(Bundle b) {
+
+            Runnable tick=new Runnable(){
+              public void run(){
+                if(foreground && effect!=null && mode!=0){
+                  boolean valid=mode==1 || (lastFix>0 && SystemClock.elapsedRealtime()-lastFix<4000);
+                  float target=base;
+                  if(valid){
+                    float f=Math.max(0,Math.min(1,(speed-start)/(float)Math.max(1,end-start)));
+                    target=base+(Math.max(base,ceiling)-base)*f;
+                  }
+                  float delta=target-applied;
+                  float limit=delta>0?0.15f:0.5f;
+                  if(Math.abs(delta)>0.02f)
+                    apply(applied+Math.copySign(Math.min(Math.abs(delta),limit),delta));
+                  speedText.setText(valid?String.format(Locale.US,"%s %.1f km/h",mode==1?"模擬":"GPS",speed):"GPS 無有效速度，回到低速增益");
+                }
+                handler.postDelayed(this,200);
+              }
+            };
+
+            @Override public void onCreate(Bundle b){
               super.onCreate(b);
-              LinearLayout l = new LinearLayout(this);
-              l.setOrientation(1); l.setPadding(32,72,32,32);
-              ScrollView sc = new ScrollView(this); sc.addView(l); setContentView(sc);
-              TextView t = new TextView(this); t.setText("SVC Studio / V0.1"); t.setTextSize(25); l.addView(t);
-              TextView help = new TextView(this);
-              help.setText("停車、低音量測試。先停用 PE 音效。輸入目前有效的 YT Music session ID（或等待系統廣播）。本版僅衰減音量，尚無 GPS。");
-              l.addView(help);
-              session = new EditText(this); session.setHint("音訊階段 ID"); session.setInputType(2); l.addView(session);
-              status = new TextView(this); status.setText("尚未連接"); l.addView(status);
-              button(l,"開始測試：-6 dB", v -> attach());
-              button(l,"-12 dB", v -> gain(-12));
-              button(l,"-6 dB", v -> gain(-6));
-              button(l,"0 dB（原始增益）", v -> gain(0));
-              button(l,"停止並釋放音效", v -> { release(); status.setText("已釋放"); });
-              IntentFilter f = new IntentFilter(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION);
-              if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(receiver,f,Context.RECEIVER_EXPORTED);
-              else registerReceiver(receiver,f);
+              ui=new LinearLayout(this);
+              ui.setOrientation(1);
+              ui.setPadding(28,100,28,48);
+              ScrollView scroll=new ScrollView(this);
+              scroll.addView(ui);
+              setContentView(scroll);
+
+              TextView title=text("SVC Studio / V0.2");
+              title.setTextSize(26);
+              text("停車設定、低音量測試。行駛時請由乘客操作。本版 GPS 只在畫面前景運行。先停用 PE 與 V0.1。");
+
+              session=new EditText(this);
+              session.setInputType(2);
+              session.setHint("YT Music 音訊階段 ID");
+              ui.addView(session);
+              status=text("尚未連接");
+              output=text("增益讀回：—");
+
+              button("連接音訊（-12 dB）",v->attach());
+              button("解除連接／回到原始音量",v->{
+                detach();
+                status.setText("已解除連接");
+              });
+
+              text("手動增益（無正增益）");
+              slider("手動",300,180,p->{
+                manual=(p-300)/10f;
+                stopGps();
+                mode=0;
+                if(effect!=null)apply(manual);
+                return fmt(manual)+" dB";
+              });
+
+              speedText=text("車速 —");
+              text("自動補償曲線");
+
+              slider("低速增益",300,180,p->{
+                base=(p-300)/10f;
+                return fmt(base)+" dB";
+              });
+
+              slider("高速上限",300,260,p->{
+                ceiling=(p-300)/10f;
+                return fmt(ceiling)+" dB";
+              });
+
+              slider("起始速度",60,20,p->{
+                start=p;
+                return p+" km/h";
+              });
+
+              slider("達到上限",50,20,p->{
+                end=80+p;
+                return end+" km/h";
+              });
+
+              slider("模擬車速",120,0,p->{
+                if(mode==1)speed=p;
+                return p+" km/h";
+              });
+
+              button("啟動模擬（停車測試）",v->{
+                if(effect==null){
+                  status.setText("請先連接音訊");
+                  return;
+                }
+                stopGps();
+                speed=0;
+                mode=1;
+                status.setText("模擬補償中，向右調整模擬車速");
+              });
+
+              button("啟動 GPS 自動補償",v->startGps());
+
+              button("停止自動補償（回低速增益）",v->{
+                stopGps();
+                mode=0;
+                if(effect!=null)apply(base);
+                status.setText("自動補償已停止");
+              });
+
+              text("速度失效時緩慢恢復低速增益；加速最大約 0.75 dB/s。音效控制權與讀回值不等於聲學實測。");
+
+              lm=(LocationManager)getSystemService(LOCATION_SERVICE);
+
+              IntentFilter f=new IntentFilter(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION);
+              f.addAction(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION);
+
+              if(Build.VERSION.SDK_INT>=33)
+                registerReceiver(receiver,f,Context.RECEIVER_EXPORTED);
+              else
+                registerReceiver(receiver,f);
+
+              handler.post(tick);
             }
-            void button(LinearLayout l,String label,View.OnClickListener action) {
-              Button b = new Button(this); b.setText(label); b.setOnClickListener(action); l.addView(b);
+
+            interface Change{
+              String set(int p);
             }
-            void attach() {
-              release();
-              try {
-                int id = Integer.parseInt(session.getText().toString());
-                if (id <= 0) throw new IllegalArgumentException("ID 必須大於零");
-                DynamicsProcessing.Config cfg = new DynamicsProcessing.Config.Builder(0,2,false,0,false,0,false,0,false)
-                    .setInputGainAllChannelsTo(-6f).build();
-                effect = new DynamicsProcessing(0,id,cfg);
-                if (!effect.hasControl()) throw new IllegalStateException("未取得音效控制權");
-                effect.setInputGainAllChannelsTo(-6f);
-                int result = effect.setEnabled(true);
-                if (result != AudioEffect.SUCCESS) throw new IllegalStateException("enable status="+result);
-                status.setText("API 已啟用 -6 dB；請確認實際聽感。");
-              } catch(Exception ex) { release(); status.setText("連接失敗："+ex); }
+
+            TextView text(String s){
+              TextView t=new TextView(this);
+              t.setText(s);
+              t.setTextSize(16);
+              t.setPadding(0,10,0,8);
+              ui.addView(t);
+              return t;
             }
-            void gain(float db) {
-              if (effect == null) { status.setText("請先開始測試"); return; }
-              try {
-                if (!effect.hasControl()) throw new IllegalStateException("控制權已失去");
-                effect.setInputGainAllChannelsTo(db);
-                status.setText("API 設定 "+db+" dB；請確認實際聽感。");
-              } catch(Exception ex) { status.setText("調整失敗："+ex); }
+
+            void button(String s,View.OnClickListener l){
+              Button b=new Button(this);
+              b.setAllCaps(false);
+              b.setText(s);
+              b.setOnClickListener(l);
+              ui.addView(b);
             }
-            void release() {
-              if (effect != null) {
-                try { effect.release(); } finally { effect=null; }
+
+            void slider(String name,int max,int initial,Change cb){
+              TextView label=text(name+"："+cb.set(initial));
+              SeekBar bar=new SeekBar(this);
+              bar.setMax(max);
+              bar.setProgress(initial);
+              ui.addView(bar);
+              bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onProgressChanged(SeekBar b,int p,boolean user){
+                  if(user)label.setText(name+"："+cb.set(p));
+                }
+                public void onStartTrackingTouch(SeekBar b){}
+                public void onStopTrackingTouch(SeekBar b){}
+              });
+            }
+
+            String fmt(float x){
+              return String.format(Locale.US,"%.1f",x);
+            }
+
+            void attach(){
+              detach();
+              try{
+                int id=Integer.parseInt(session.getText().toString());
+                if(id<=0)throw new IllegalArgumentException("請輸入有效 ID");
+
+                DynamicsProcessing.Config cfg=new DynamicsProcessing.Config.Builder(0,2,false,0,false,0,false,0,false)
+                  .setInputGainAllChannelsTo(-12f).build();
+
+                effect=new DynamicsProcessing(0,id,cfg);
+
+                if(!effect.hasControl())
+                  throw new IllegalStateException("未取得控制權");
+
+                effect.setInputGainAllChannelsTo(-12f);
+
+                if(effect.setEnabled(true)!=AudioEffect.SUCCESS)
+                  throw new IllegalStateException("啟用失敗");
+
+                activeId=id;
+                applied=-12;
+                apply(-12);
+                status.setText("已連接 "+id+"，請確認聲音變化");
+
+              }catch(Exception e){
+                detach();
+                status.setText("連接失敗："+e);
               }
             }
-            @Override protected void onDestroy() {
-              unregisterReceiver(receiver); release(); super.onDestroy();
+
+            void apply(float db){
+              if(effect==null)return;
+              try{
+                if(!effect.hasControl())
+                  throw new IllegalStateException("控制權已失去");
+
+                db=Math.max(-30,Math.min(0,db));
+                effect.setInputGainAllChannelsTo(db);
+                applied=db;
+                String channels="";
+
+                for(int i=0;i<effect.getChannelCount();i++)
+                  channels+=" CH"+(i+1)+":"+fmt(effect.getInputGainByChannelIndex(i));
+
+                output.setText("設定 "+fmt(db)+" dB；讀回"+channels+" dB");
+
+              }catch(Exception e){
+                stopGps();
+                mode=0;
+                status.setText("調整失敗："+e);
+              }
+            }
+
+            void startGps(){
+              if(effect==null){
+                status.setText("請先連接音訊");
+                return;
+              }
+
+              if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{
+                  Manifest.permission.ACCESS_FINE_LOCATION,
+                  Manifest.permission.ACCESS_COARSE_LOCATION
+                },1);
+                return;
+              }
+
+              stopGps();
+              lastFix=0;
+              speed=0;
+              mode=2;
+
+              try{
+                if(!lm.isProviderEnabled(LocationManager.GPS_PROVIDER))
+                  throw new IllegalStateException("請開啟手機定位");
+
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000,0,this);
+                listening=true;
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                status.setText("等待 GPS 速度，請由乘客監看");
+
+              }catch(Exception e){
+                stopGps();
+                mode=0;
+                apply(base);
+                status.setText("GPS 失敗："+e);
+              }
+            }
+
+            @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){
+              super.onRequestPermissionsResult(r,p,g);
+
+              if(r==1 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED && foreground)
+                startGps();
+              else
+                status.setText("未取得精確定位權限，GPS 未啟動");
+            }
+
+            @Override public void onLocationChanged(Location l){
+              if(!listening || !l.hasSpeed())return;
+              long age=SystemClock.elapsedRealtimeNanos()-l.getElapsedRealtimeNanos();
+
+              if(age<0 || age>3000000000L || (l.hasSpeedAccuracy() && l.getSpeedAccuracyMetersPerSecond()>3))
+                return;
+
+              float v=l.getSpeed()*3.6f;
+
+              if(!Float.isFinite(v)||v<0||v>200)return;
+
+              speed=lastFix==0?v:(speed*0.5f+v*0.5f);
+              lastFix=SystemClock.elapsedRealtime();
+            }
+
+            @Override public void onProviderDisabled(String p){
+              lastFix=0;
+            }
+
+            @Override public void onProviderEnabled(String p){}
+
+            @Override public void onStatusChanged(String p,int s,Bundle x){}
+
+            void stopGps(){
+              if(listening && lm!=null)lm.removeUpdates(this);
+              listening=false;
+              lastFix=0;
+              getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+
+            void detach(){
+              stopGps();
+              mode=0;
+              activeId=-1;
+              if(effect!=null){
+                try{
+                  effect.release();
+                }finally{
+                  effect=null;
+                }
+              }
+              if(output!=null)output.setText("增益讀回：—");
+            }
+
+            @Override protected void onResume(){
+              super.onResume();
+              foreground=true;
+            }
+
+            @Override protected void onStop(){
+              foreground=false;
+              if(mode!=0){
+                stopGps();
+                mode=0;
+                apply(base);
+                status.setText("離開前景，自動補償已停止");
+              }
+              super.onStop();
+            }
+
+            @Override protected void onDestroy(){
+              handler.removeCallbacks(tick);
+              unregisterReceiver(receiver);
+              detach();
+              super.onDestroy();
             }
           }
           JAVA
@@ -121,9 +407,9 @@ jobs:
           (cd dex && zip -q ../unsigned.apk classes.dex)
           "$BT/zipalign" -f 4 unsigned.apk aligned.apk
           keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 365 -dname "CN=SVC Test"
-          "$BT/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out SVC-Studio-V0.1.apk aligned.apk
-          "$BT/apksigner" verify SVC-Studio-V0.1.apk
+          "$BT/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out SVC-Studio-V0.2.apk aligned.apk
+          "$BT/apksigner" verify SVC-Studio-V0.2.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: SVC-Studio-V0.1
-          path: SVC-Studio-V0.1.apk
+          name: SVC-Studio-V0.2
+          path: SVC-Studio-V0.2.apk
