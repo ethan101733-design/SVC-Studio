@@ -1,4 +1,4 @@
-name: SVC Studio V0.3.1
+name: SVC Studio V0.4.0
 on: [push, workflow_dispatch]
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
           JAR="$SDK/platforms/android-35/android.jar"
           mkdir -p src classes dex
           cat > AndroidManifest.xml <<'XML'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.season.svcprobe.v31" android:versionCode="4" android:versionName="0.3.1">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.season.svcprobe.v40" android:versionCode="5" android:versionName="0.4.0">
             <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
             <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -30,7 +30,7 @@ jobs:
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-            <application android:label="SVC Studio V0.3.1" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+            <application android:label="SVC Studio V0.4.0" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -52,7 +52,7 @@ jobs:
           </manifest>
           XML
           cat > src/MainActivity.java <<'JAVA'
-          package com.season.svcprobe.v31;
+          package com.season.svcprobe.v40;
           import android.Manifest;
           import android.app.*;
           import android.content.*;
@@ -65,7 +65,7 @@ jobs:
           import java.util.Locale;
           
           public class MainActivity extends Activity {
-            LinearLayout ui; EditText id; TextView state, capture; Engine e; boolean bound; int panelId=-1,lastAutoId=-1; boolean panelTrusted=false;
+            LinearLayout ui,home,settings; TextView preview; EditText id; TextView state, capture; Engine e; boolean bound; int panelId=-1,lastAutoId=-1; boolean panelTrusted=false;
             Handler h=new Handler(Looper.getMainLooper());
             SharedPreferences prefs;
             final ServiceConnection conn=new ServiceConnection(){
@@ -91,19 +91,13 @@ jobs:
                   sc.setPadding(x.left,x.top,x.right,x.bottom);return insets;
                 });sc.requestApplyInsets();
               }
-              TextView title=text("SVC Studio  V0.3.1");title.setTextSize(26);
+              TextView title=text("SVC Studio  V0.4.0");title.setTextSize(26);
               text("先停用 PE 與舊版。停車設定並保持低音量；行駛時請由乘客操作。");
               state=text("等待服務");
               capture=text("音訊來源：等待播放器廣播，或由 YT Music 的等化器選單開啟此 App。");
               id=new EditText(this);id.setInputType(2);id.setHint("YT Music 音訊階段 ID（可手動輸入）");ui.addView(id);
               btn("連接目前音訊",v->{if(e!=null){int n=readId();if(n>0)e.attach(n);else e.status="等待 YT Music 廣播或輸入 ID";}});
-              text("補償設定（即時保存）");
-              slider("起始速度","start",0,80,40,1," km/h");
-              slider("速度間隔","interval",5,30,10,1," km/h");
-              slider("每次增加","increment",2,20,10,1,"%");
-              slider("最大補償時速","maxSpeed",80,180,140,1," km/h");
-              slider("最高前級增益","ceiling",-120,-30,-56,10," dB");
-              text("預設 40 km/h 第一次 +10%，140 km/h 達 210% 相對振幅。低速增益依上限自動計算；不使用正增益。");
+              btn("補償設定",v->showSettings());
               btn("啟動模擬（停車）",v->{if(e!=null && e.effect!=null)e.simulate();else toast("請先連接音訊");});
               SeekBar sim=new SeekBar(this);sim.setMax(180);ui.addView(sim);
               sim.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
@@ -113,8 +107,29 @@ jobs:
               btn("啟動 GPS（鎖屏可繼續）",v->startGps());
               btn("停止／釋放音效",v->{if(e!=null)e.stopAll();else stopService(new Intent(this,Engine.class));});
               text("實際增益讀回不是聲學測量。結束或系統終止音效時，音量可能恢復原始音量；請保持主機音量適中。");
+              home=ui;
+              settings=new LinearLayout(this);settings.setOrientation(1);settings.setPadding(24,24,24,24);
+              ui=settings;
+              TextView heading=text("補償設定");heading.setTextSize(26);
+              btn("返回主頁",v->showHome());
+              text("停車時調整；設定即時保存。百分比為相對音訊振幅，非手機音量百分點。");
+              slider("最低補償時速","start",0,160,40,1," km/h");
+              slider("最高補償時速","maxSpeed",10,180,140,1," km/h");
+              slider("起始補償比例","initial",0,50,10,1,"%");
+              slider("最大補償比例","maximum",0,200,110,1,"%");
+              slider("速度間隔","interval",5,30,10,1," km/h");
+              slider("最高前級增益","ceiling",-120,-30,-56,10," dB");
+              slider("增益上升速度","rise",1,10,3,1," 級");
+              slider("增益下降速度","fall",1,10,5,1," 級");
+              preview=text("");updatePreview();
+              btn("恢復預設值",v->{prefs.edit().clear().apply();recreate();});
+              ui=home;
               receivePanel(getIntent());
             }
+            void showSettings(){if(e!=null&&e.gps){toast("請先停止 GPS 並停車後調整");return;}switchPage(settings);}
+            void showHome(){switchPage(home);}
+            void switchPage(LinearLayout page){ScrollView sc=(ScrollView)home.getParent();if(sc==null)sc=(ScrollView)settings.getParent();if(sc==null)return;sc.removeAllViews();sc.addView(page);sc.scrollTo(0,0);}
+            void updatePreview(){if(preview==null)return;int a=prefs.getInt("start",40),b=prefs.getInt("maxSpeed",140);int low=prefs.getInt("initial",10),high=prefs.getInt("maximum",110);preview.setText("有效範圍："+a+"–"+Math.max(a+1,b)+" km/h\n補償：+"+Math.min(low,high)+"% 至 +"+high+"%\n最高時速低於起始時速時，自動修正為起始時速 +1。");}
             static final String YTM="com.google.android.apps.youtube.music";
             void receivePanel(Intent i){
               if(i==null || !AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL.equals(i.getAction()))return;
@@ -165,6 +180,7 @@ jobs:
               bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
                 public void onProgressChanged(SeekBar b,int p,boolean user){
                   if(!user)return;int val=p+min;prefs.edit().putInt(key,val).apply();
+                  updatePreview();
                   l.setText(title+"："+(scale==10?String.format(Locale.US,"%.1f",val/10f):""+val)+unit);
                 }
                 public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}
@@ -198,11 +214,16 @@ jobs:
               @Override public IBinder onBind(Intent i){return binder;}
               int start(){return p.getInt("start",40);}
               int interval(){return Math.max(1,p.getInt("interval",10));}
-              int maxSpeed(){return Math.max(start(),p.getInt("maxSpeed",140));}
+              int maxSpeed(){return Math.max(start()+1,p.getInt("maxSpeed",140));}
               int step(){return p.getInt("increment",10);}
               float ceiling(){return Math.max(-12,Math.min(-3,p.getInt("ceiling",-56)/10f));}
               int steps(float v){return v<start()?0:Math.max(0,(int)((Math.min(v,maxSpeed())-start())/interval())+1);}
-              float ratio(float v){return 1+steps(v)*step()/100f;}
+              float ratio(float v){
+                if(v<start())return 1f;
+                int high=p.getInt("maximum",110),low=Math.min(high,p.getInt("initial",10));
+                float t=v>=maxSpeed()?1f:Math.min(1f,(float)(Math.floor((v-start())/interval())*interval())/(maxSpeed()-start()));
+                return 1+(low+(high-low)*t)/100f;
+              }
               float base(){return Math.max(-30,ceiling()-(float)(20*Math.log10(ratio(maxSpeed()))));}
               float target(float v){return Math.min(ceiling(),base()+(float)(20*Math.log10(ratio(v))));}
               String details(){return String.format(Locale.US,"%s %.1f km/h | 相對目標 %.0f%%\n低速 %.2f dB / 上限 %.1f dB\n設定 %.2f dB；讀回 %s",mode==2?"GPS":mode==1?"模擬":"待機",speed,100*ratio(mode==2&&(fix==0||SystemClock.elapsedRealtime()-fix>4000)?0:speed),base(),ceiling(),applied,readback);}
@@ -229,8 +250,8 @@ jobs:
                   int requested=valid?steps(speed):0;
               if(mode!=2||!valid||requested>level)level=requested;
               else if(requested<level)level=Math.min(level,steps(speed+2));
-              float target=Math.min(ceiling(),base()+(float)(20*Math.log10(1+level*step()/100f)));
-                  float delta=target-applied, limit=delta>0?0.15f:0.5f;
+              float target=valid?target((mode==2 && requested<level?Math.min(maxSpeed(),start()+(level-1)*interval()):speed):base();
+                  float delta=target-applied, limit=delta>0?0.05f*p.getInt("rise",3):0.1f*p.getInt("fall",5);
                   if(Math.abs(delta)>0.02f)apply(applied+Math.copySign(Math.min(Math.abs(delta),limit),delta));
                 }
                 h.postDelayed(this,200);
@@ -312,9 +333,9 @@ jobs:
           (cd dex && zip -q ../unsigned.apk classes.dex)
           "$BT/zipalign" -f 4 unsigned.apk aligned.apk
           keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 365 -dname "CN=SVC Test"
-          "$BT/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out SVC-Studio-V0.3.1.apk aligned.apk
-          "$BT/apksigner" verify SVC-Studio-V0.3.1.apk
+          "$BT/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out SVC-Studio-V0.4.0.apk aligned.apk
+          "$BT/apksigner" verify SVC-Studio-V0.4.0.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: SVC-Studio-V0.3.1
-          path: SVC-Studio-V0.3.1.apk
+          name: SVC-Studio-V0.4.0
+          path: SVC-Studio-V0.4.0.apk
