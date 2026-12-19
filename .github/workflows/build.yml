@@ -250,7 +250,7 @@ jobs:
                   int requested=valid?steps(speed):0;
               if(mode!=2||!valid||requested>level)level=requested;
               else if(requested<level)level=Math.min(level,steps(speed+2));
-              float target=valid?target((mode==2 && requested<level?Math.min(maxSpeed(),start()+(level-1)*interval()):speed):base();
+              float target=valid?target((mode==2 && requested<level?Math.min(maxSpeed(),start()+(level-1)*interval()):speed)):base();
                   float delta=target-applied, limit=delta>0?0.05f*p.getInt("rise",3):0.1f*p.getInt("fall",5);
                   if(Math.abs(delta)>0.02f)apply(applied+Math.copySign(Math.min(Math.abs(delta),limit),delta));
                 }
