@@ -1,4 +1,4 @@
-name: SVC Studio V0.5.1
+name: SVC Studio V0.6.0
 on: [push, workflow_dispatch]
 permissions:
   contents: read
@@ -22,7 +22,7 @@ jobs:
           JAR="$SDK/platforms/android-35/android.jar"
           mkdir -p src classes dex
           cat > AndroidManifest.xml <<'XML'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.season.svcprobe.v50" android:versionCode="7" android:versionName="0.5.1">
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.season.svcprobe.v50" android:versionCode="8" android:versionName="0.6.0">
             <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35"/>
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
             <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -31,8 +31,13 @@ jobs:
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
+            <uses-feature android:name="android.software.companion_device_setup" android:required="false"/>
+            <uses-permission android:name="android.permission.REQUEST_OBSERVE_COMPANION_DEVICE_PRESENCE"/>
+            <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND"/>
+            <uses-permission android:name="android.permission.REQUEST_COMPANION_RUN_IN_BACKGROUND"/>
+            <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
             <queries><provider android:authorities="androidx.car.app.connection"/></queries>
-            <application android:label="SVC Studio V0.5.1" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+            <application android:label="SVC Studio V0.6.0" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
@@ -49,6 +54,9 @@ jobs:
                   <action android:name="android.media.action.CLOSE_AUDIO_EFFECT_CONTROL_SESSION"/>
                 </intent-filter>
               </receiver>
+              <service android:name=".MainActivity$CarPresence" android:exported="true" android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE">
+                <intent-filter><action android:name="android.companion.CompanionDeviceService"/></intent-filter>
+              </service>
               <service android:name=".MainActivity$Engine" android:exported="false" android:foregroundServiceType="location"/>
             </application>
           </manifest>
@@ -56,6 +64,8 @@ jobs:
           cat > src/MainActivity.java <<'JAVA'
           package com.season.svcprobe.v50;
           import android.Manifest;
+          import android.companion.*;
+          import android.bluetooth.BluetoothDevice;
           import android.app.*;
           import android.content.*;
           import android.content.pm.PackageManager;
@@ -80,7 +90,7 @@ jobs:
               if(e!=null){
                 state.setText(e.status+"\n"+e.details());
                 updateId();
-                capture.setText("音訊來源："+e.captureSource+"｜Session："+e.session);
+                capture.setText("音訊來源："+e.captureSource+"｜Session："+e.session+"\n"+getSharedPreferences("auto",0).getString("error",""));
               }
               h.postDelayed(this,500);
             }};
@@ -96,7 +106,7 @@ jobs:
                   sc.setPadding(x.left,x.top,x.right,x.bottom);return insets;
                 });sc.requestApplyInsets();
               }
-              TextView title=text("SVC Studio  V0.5.1");title.setTextSize(26);
+              TextView title=text("SVC Studio  V0.6.0");title.setTextSize(26);
               text("先停用 PE 與舊版。停車設定並保持低音量；行駛時請由乘客操作。");
               state=text("等待服務");
               capture=text("音訊來源：等待播放器廣播，或由 YT Music 的等化器選單開啟此 App。");
@@ -114,6 +124,7 @@ jobs:
               btn("Android Auto 啟動／偵測",v->{
                 new Thread(()->{int c=car(this);h.post(()->{if(c==2){if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},3);return;}try{startForegroundService(new Intent(this,Engine.class).setAction("AUTO").putExtra("session",readId()));}catch(Exception x){toast("啟動失敗");}}else toast("Android Auto 狀態："+c);});}).start();
               });
+              btn("首次設定：綁定車用藍牙",v->pairCar());
               btn("背景位置權限設定",v->startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName()))));
               btn("啟動 GPS（鎖屏可繼續）",v->startGps());
               btn("停止／釋放音效",v->{if(e!=null)e.stopAll();else stopService(new Intent(this,Engine.class));});
@@ -141,6 +152,51 @@ jobs:
             void showHome(){switchPage(home);}
             void switchPage(LinearLayout page){ScrollView sc=(ScrollView)home.getParent();if(sc==null)sc=(ScrollView)settings.getParent();if(sc==null)return;sc.removeAllViews();sc.addView(page);sc.scrollTo(0,0);}
             void updatePreview(){if(preview==null)return;int a=prefs.getInt("start",40),b=prefs.getInt("maxSpeed",140);int low=prefs.getInt("initial",10),high=prefs.getInt("maximum",110);preview.setText("有效範圍："+a+"–"+Math.max(a+1,b)+" km/h\n補償：+"+Math.min(low,high)+"% 至 +"+high+"%\n最高時速低於起始時速時，自動修正為起始時速 +1。");}
+            void pairCar(){
+              if(Build.VERSION.SDK_INT<31||!getPackageManager().hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP)){toast("手機不支援裝置喚醒");return;}
+              if(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION},4);return;}
+              if(checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT},4);return;}
+              CompanionDeviceManager m=getSystemService(CompanionDeviceManager.class);
+              try{
+                m.associate(new AssociationRequest.Builder().addDeviceFilter(new BluetoothDeviceFilter.Builder().build()).setSingleDevice(false).build(),new CompanionDeviceManager.Callback(){
+                  @Override public void onDeviceFound(IntentSender sender){try{startIntentSenderForResult(sender,42,null,0,0,0);}catch(Exception x){toast("配對視窗失敗");}}
+                  @Override public void onFailure(CharSequence error){toast("配對失敗："+error);}
+                },h);
+              }catch(Exception x){toast("配對失敗："+x);}
+            }
+            @Override protected void onActivityResult(int req,int result,Intent data){
+              super.onActivityResult(req,result,data);
+              if(req!=42||result!=RESULT_OK||data==null||Build.VERSION.SDK_INT<31)return;
+              try{
+                BluetoothDevice d=data.getParcelableExtra(CompanionDeviceManager.EXTRA_DEVICE);
+                if(d==null){toast("未取得藍牙裝置");return;}
+                CompanionDeviceManager m=getSystemService(CompanionDeviceManager.class);
+                String address=d.getAddress();
+                for(String old:m.getAssociations())if(!old.equalsIgnoreCase(address)){try{m.stopObservingDevicePresence(old);m.disassociate(old);}catch(Exception ignored){}}
+                m.startObservingDevicePresence(address);
+                getSharedPreferences("auto",0).edit().putString("car_address",address).putBoolean("enabled",true).apply();
+                toast("已綁定；請允許一律使用位置");
+                startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));
+              }catch(Exception x){toast("綁定失敗："+x);}
+            }
+            public static class CarPresence extends CompanionDeviceService {
+              final Handler h=new Handler(Looper.getMainLooper());
+              boolean present=false;
+              final Runnable probe=new Runnable(){public void run(){
+                if(!present)return;
+                if(getSharedPreferences("auto",0).getBoolean("enabled",true)&&(Engine.live==null||!Engine.live.gps)){
+                  new Thread(()->autoStart(CarPresence.this,-1)).start();
+                }
+                h.postDelayed(this,5000);
+              }};
+              void appeared(){present=true;h.removeCallbacks(probe);h.post(probe);}
+              void disappeared(){present=false;h.removeCallbacks(probe);}
+              @Override public void onDeviceAppeared(String address){appeared();}
+              @Override public void onDeviceDisappeared(String address){disappeared();}
+              @Override public void onDeviceAppeared(AssociationInfo info){appeared();}
+              @Override public void onDeviceDisappeared(AssociationInfo info){disappeared();}
+              @Override public void onDestroy(){disappeared();super.onDestroy();}
+            }
             static int car(Context c){
               try(Cursor q=c.getContentResolver().query(Uri.parse("content://androidx.car.app.connection"),new String[]{"CarConnectionState"},null,null,null)){
                 return q!=null&&q.moveToFirst()?q.getInt(q.getColumnIndexOrThrow("CarConnectionState")):-1;
@@ -149,6 +205,7 @@ jobs:
             static void autoStart(Context c,int n){
               if(!c.getSharedPreferences("auto",0).getBoolean("enabled",true)||car(c)!=2)return;
               if(c.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED)return;
+              if(Build.VERSION.SDK_INT>=29&&c.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)!=PackageManager.PERMISSION_GRANTED)return;
               try{c.startForegroundService(new Intent(c,Engine.class).setAction("AUTO").putExtra("session",n));}
               catch(Exception x){c.getSharedPreferences("auto",0).edit().putString("error","背景啟動受限："+x.getClass().getSimpleName()).apply();}
             }
@@ -220,7 +277,7 @@ jobs:
               catch(Exception ex){toast("啟動失敗："+ex.getMessage());}
             }
             @Override public void onRequestPermissionsResult(int r,String[] p,int[] g){
-              super.onRequestPermissionsResult(r,p,g);if(r==3){toast("請再次點選 Android Auto 啟動");return;}
+              super.onRequestPermissionsResult(r,p,g);if(r==4){toast("請再次點選綁定車用藍牙");return;}if(r==3){toast("請再次點選 Android Auto 啟動");return;}
               if(g.length>0 && g[0]==PackageManager.PERMISSION_GRANTED)startGps();else toast("未授權，GPS 不啟動");
             }
             @Override public void onStart(){super.onStart();bound=bindService(new Intent(this,Engine.class),conn,BIND_AUTO_CREATE);h.post(refresh);}
@@ -376,9 +433,9 @@ jobs:
           (cd dex && zip -q ../unsigned.apk classes.dex)
           "$BT/zipalign" -f 4 unsigned.apk aligned.apk
           keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 365 -dname "CN=SVC Test"
-          "$BT/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out SVC-Studio-V0.5.1.apk aligned.apk
-          "$BT/apksigner" verify SVC-Studio-V0.5.1.apk
+          "$BT/apksigner" sign --ks test.jks --ks-pass pass:android --key-pass pass:android --out SVC-Studio-V0.6.0.apk aligned.apk
+          "$BT/apksigner" verify SVC-Studio-V0.6.0.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: SVC-Studio-V0.5.1
-          path: SVC-Studio-V0.5.1.apk
+          name: SVC-Studio-V0.6.0
+          path: SVC-Studio-V0.6.0.apk
